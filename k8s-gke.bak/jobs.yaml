@@ -1,0 +1,308 @@
+# =====================================================================
+#   k8s/jobs.yaml — Jobs one-shot de inicialización
+# =====================================================================
+#
+# Equivalente a los pasos manuales del docker-compose:
+#   - create-topics    : kafka-topics.sh --create
+#   - bootstrap-iceberg: spark-submit bootstrap_iceberg.py
+#   - import-distances : python import_distances.py
+#   - train-model      : spark-submit train_spark_mllib_model.py
+#
+# Aplicar todo con:  kubectl apply -f k8s/jobs.yaml
+# =====================================================================
+ 
+# ---------------------------------------------------------------------
+# 1) Crear topics Kafka — depende sólo del Pod kafka-0 estando vivo
+# ---------------------------------------------------------------------
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: create-topics
+  namespace: practica
+spec:
+  backoffLimit: 5
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-kafka
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z kafka 9092; do echo "wait kafka..."; sleep 3; done
+          resources:
+            requests:
+              {memory: 64Mi, cpu: 50m}
+      containers:
+        - name: create
+          image: apache/kafka:4.2.0
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              for topic in flight-delay-ml-request flight-delay-ml-response; do
+                echo "Creating topic $topic..."
+                /opt/kafka/bin/kafka-topics.sh \
+                  --bootstrap-server kafka:9092 \
+                  --create --if-not-exists \
+                  --topic "$topic" \
+                  --partitions 1 --replication-factor 1
+              done
+              /opt/kafka/bin/kafka-topics.sh \
+                --bootstrap-server kafka:9092 --list
+          resources:
+            requests: { memory: "256Mi", cpu: "100m" }
+            limits:   { memory: "512Mi", cpu: "500m" }
+ 
+---
+# ---------------------------------------------------------------------
+# 2) Bootstrap Iceberg — carga el JSONL al Lakehouse en MinIO
+# ---------------------------------------------------------------------
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bootstrap-iceberg
+  namespace: practica
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-minio
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z minio 9000; do echo "wait minio..."; sleep 3; done
+          resources:
+            requests:
+              {memory: 64Mi, cpu: 50m}
+        - name: wait-spark
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z spark-master 7077; do echo "wait spark master..."; sleep 3; done
+          resources:
+            requests:
+              {memory: 64Mi, cpu: 50m}
+      containers:
+        - name: spark-submit
+          image: europe-west1-docker.pkg.dev/gen-lang-client-0108958266/practica-creativa/spark:4.1.1
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: app-config
+          env:                                          
+            - name: POD_IP                              
+              valueFrom:                                
+                fieldRef:                               
+                  fieldPath: status.podIP
+          command:
+            - /opt/spark/bin/spark-submit
+          args:
+            - --master
+            - spark://spark-master:7077
+            - --conf
+            - spark.driver.host=$(POD_IP)
+            - --conf
+            - spark.driver.bindAddress=0.0.0.0 
+            - --conf
+            - spark.jars.ivy=/tmp/.ivy2
+            - --packages
+            - org.apache.iceberg:iceberg-spark-runtime-4.0_2.13:1.10.1,org.apache.hadoop:hadoop-aws:3.4.1
+            - --conf
+            - spark.hadoop.fs.s3a.endpoint=http://minio:9000
+            - --conf
+            - spark.hadoop.fs.s3a.endpoint.region=us-east-1
+            - --conf
+            - spark.hadoop.fs.s3a.access.key=admin
+            - --conf
+            - spark.hadoop.fs.s3a.secret.key=password123
+            - --conf
+            - spark.hadoop.fs.s3a.path.style.access=true
+            - --conf
+            - spark.hadoop.fs.s3a.connection.ssl.enabled=false
+            - --conf
+            - spark.hadoop.fs.s3a.aws.credentials.provider=org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+             - "--conf"
+            - "spark.executor.memory=400m"
+            - "--conf"
+            - "spark.driver.memory=400m"
+            - "--conf"
+            - "spark.executor.cores=1"
+            - /opt/data/bootstrap_iceberg.py
+            - /opt/data/simple_flight_delay_features.jsonl.bz2
+          resources:
+            requests: 
+              memory: "4Gi"
+              cpu: "1000m"
+              ephemeral-storage: "4Gi"
+            limits:
+              memory: "4Gi"
+              cpu: "1000m"
+              ephemeral-storage: "4Gi"
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-pvc
+ 
+---
+# ---------------------------------------------------------------------
+# 3) Cargar distancias en Cassandra (sustituye a import_distances.sh)
+# ---------------------------------------------------------------------
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: import-distances
+  namespace: practica
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-cassandra
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z cassandra 9042; do echo "wait cassandra..."; sleep 3; done
+          resources:
+            requests:
+              {memory: 64Mi, cpu: 50m}
+        - name: create-schema
+          image: cassandra:5.0
+          command:
+            - sh
+            - -c
+            - |
+              echo "Creating schema..."
+              cqlsh cassandra -e "
+                CREATE KEYSPACE IF NOT EXISTS flights
+                  WITH replication = {'class':'SimpleStrategy','replication_factor':1};
+                CREATE TABLE IF NOT EXISTS flights.origin_dest_distances (
+                  origin text, dest text, distance double,
+                  PRIMARY KEY (origin, dest));
+                CREATE TABLE IF NOT EXISTS flights.predictions (
+                  uuid text PRIMARY KEY, flightdate date, carrier text,
+                  origin text, dest text, flightnum text,
+                  depdelay double, distance double, timestamp timestamp,
+                  prediction double);"
+              echo "Schema OK."
+          resources:
+            requests:
+              {memory: 64Mi, cpu: 50m}
+      containers:
+        - name: importer
+          image: python:3.11-slim
+          envFrom:
+            - configMapRef:
+                name: app-config
+          command:
+            - sh
+            - -c
+            - |
+              pip install --quiet cassandra-driver
+              python /opt/data/import_distances.py /opt/data/origin_dest_distances.jsonl
+          resources:
+            requests: { memory: "256Mi", cpu: "100m" }
+            limits:   { memory: "512Mi", cpu: "500m" }
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-pvc
+ 
+---
+# ---------------------------------------------------------------------
+# 4) Entrenar el modelo — espera a que Iceberg ya tenga datos
+# ---------------------------------------------------------------------
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-model
+  namespace: practica
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-spark
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z spark-master 7077; do echo "wait spark..."; sleep 3; done
+          resources:
+            requests:
+              {memory: 64Mi, cpu: 50m}
+      containers:
+        - name: spark-submit
+          image: europe-west1-docker.pkg.dev/gen-lang-client-0108958266/practica-creativa/spark:4.1.1
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: app-config
+          env:                                          
+            - name: POD_IP                              
+              valueFrom:                                
+                fieldRef:                               
+                  fieldPath: status.podIP
+          command:
+            - /opt/spark/bin/spark-submit
+          args:
+            - --master
+            - spark://spark-master:7077
+            - --conf
+            - spark.driver.host=$(POD_IP)
+            - --conf
+            - spark.driver.bindAddress=0.0.0.0 
+            - --conf
+            - spark.jars.ivy=/tmp/.ivy2
+            - --executor-memory
+            - 3G
+            - --driver-memory
+            - 2G
+            - --packages
+            - org.apache.iceberg:iceberg-spark-runtime-4.0_2.13:1.10.1,org.apache.hadoop:hadoop-aws:3.4.1
+            - --conf
+            - spark.hadoop.fs.s3a.endpoint=http://minio:9000
+            - --conf
+            - spark.hadoop.fs.s3a.endpoint.region=us-east-1
+            - --conf
+            - spark.hadoop.fs.s3a.access.key=admin
+            - --conf
+            - spark.hadoop.fs.s3a.secret.key=password123
+            - --conf
+            - spark.hadoop.fs.s3a.path.style.access=true
+            - --conf
+            - spark.hadoop.fs.s3a.connection.ssl.enabled=false
+            - --conf
+            - spark.hadoop.fs.s3a.aws.credentials.provider=org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+            - /opt/data/train_spark_mllib_model.py
+          resources:
+            requests: 
+              memory: "4Gi"
+              cpu: "1000m"
+              ephemeral-storage: "4Gi"
+            limits:
+              memory: "4Gi"
+              cpu: "1000m"
+              ephemeral-storage: "4Gi"
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-pvc

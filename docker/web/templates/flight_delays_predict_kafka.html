@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Práctica Creativa — Claudia García y Ángela Díaz</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+           max-width: 720px; margin: 40px auto; padding: 0 20px; color: #222; }
+    h1 { font-size: 1.5rem; margin-bottom: 0.2em; }
+    .breadcrumb { color: #888; font-size: 0.9rem; margin-bottom: 1em; }
+    form { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px;
+           align-items: center; padding: 16px; background: #f5f6f8;
+           border-radius: 8px; }
+    label { font-weight: 600; }
+    input[type=text], input[type=number] {
+      padding: 6px 8px; border: 1px solid #cbd0d8; border-radius: 4px; }
+    button {
+      grid-column: 1 / -1; padding: 8px 16px; background: #2c63d6;
+      color: white; border: none; border-radius: 4px; cursor: pointer;
+      font-weight: 600; }
+    button:hover { background: #1f4ba8; }
+    .delay-box { margin-top: 24px; padding: 16px; border-radius: 8px;
+                 background: #eef2fb; min-height: 70px; }
+    .delay-box.waiting { color: #666; font-style: italic; }
+    .delay-box.ready   { color: #1c4cae; font-weight: 600; font-size: 1.1rem; }
+    .delay-box.error   { color: #b21f1f; }
+    .meta { font-size: 0.85rem; color: #555; margin-top: 8px; }
+    code { background: #fff; padding: 1px 5px; border-radius: 3px; }
+  </style>
+</head>
+
+<body>
+  <h1>Práctica Creativa — Claudia García y Ángela Díaz</h1>
+  <div class="breadcrumb">/ Predicción de Retraso de Vuelos</div>
+
+  <form id="predict-form">
+    {% for f in form_config %}
+      <label for="{{ f.field }}">{{ f.label or f.field }}</label>
+      <input type="text" id="{{ f.field }}" name="{{ f.field }}"
+             value="{{ f.value }}">
+    {% endfor %}
+    <button type="submit">Submit</button>
+  </form>
+
+  <div id="result" class="delay-box waiting">Delay: idle (fill the form and submit)</div>
+
+  <p class="meta">
+    Predicción servida en tiempo real por
+    <code>Spark Streaming</code> →
+    <code>Kafka</code> → este cliente vía
+    <code>WebSocket</code>.
+  </p>
+
+  <!-- Socket.IO client (CDN) -->
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script>
+    const result = document.getElementById("result");
+    const form   = document.getElementById("predict-form");
+
+    // 1) Conexión WebSocket persistente
+    const socket = io({ transports: ["websocket", "polling"] });
+
+    socket.on("connect", () => {
+      console.log("[ws] connected", socket.id);
+    });
+
+    socket.on("subscribed", (data) => {
+      console.log("[ws] subscribed to room", data.uuid);
+    });
+
+    // Cuando llegue la predicción, actualizamos la UI
+    socket.on("prediction", (data) => {
+      console.log("[ws] prediction", data);
+      result.className = "delay-box ready";
+      const label = predictionLabel(data.Prediction);
+      result.innerHTML =
+        `Delay class: <strong>${data.Prediction}</strong> &mdash; ${label}` +
+        `<div class="meta">UUID: ${data.UUID}` +
+        ` &middot; Carrier: ${data.Carrier}` +
+        ` &middot; ${data.Origin} → ${data.Dest}` +
+        ` &middot; ${data.FlightDate}</div>`;
+    });
+
+    function predictionLabel(p) {
+      // El Bucketizer del entrenamiento usa los splits
+      // [-inf, -15, 0, 30, +inf]
+      switch (Number(p)) {
+        case 0: return "Early (>15 min ahead of schedule)";
+        case 1: return "On time / slight early";
+        case 2: return "Slight delay (0–30 min)";
+        case 3: return "Significant delay (>30 min)";
+        default: return "Unknown bucket";
+      }
+    }
+
+    // 2) Submit: POST al endpoint, recibe UUID, se suscribe a su room
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      result.className = "delay-box waiting";
+      result.textContent = "Delay: requesting prediction…";
+
+      const fd = new FormData(form);
+      const body = new URLSearchParams();
+      for (const [k, v] of fd.entries()) body.append(k, v);
+
+      try {
+        const res = await fetch("/flights/delays/predict/classify_realtime", {
+          method: "POST",
+          body,
+          headers: { "Accept": "application/json" }
+        });
+        const json = await res.json();
+
+        if (json.status !== "OK") {
+          result.className = "delay-box error";
+          result.textContent =
+            "Error: " + (json.message || JSON.stringify(json));
+          return;
+        }
+
+        // 3) Únete a la room cuyo nombre es el UUID
+        socket.emit("subscribe", { uuid: json.id });
+        result.className = "delay-box waiting";
+        result.textContent = "Delay: prediction in flight (UUID " + json.id + ")…";
+      } catch (err) {
+        result.className = "delay-box error";
+        result.textContent = "Network error: " + err.message;
+      }
+    });
+  </script>
+</body>
+</html>

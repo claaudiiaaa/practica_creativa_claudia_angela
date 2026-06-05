@@ -1,0 +1,96 @@
+# =====================================================================
+#   k8s/06-predictor.yaml — Spark Streaming MakePrediction (long-running)
+# =====================================================================
+#
+# Deployment de 1 réplica que ejecuta `spark-submit` en modo cliente
+# contra el master del cluster. El JAR vive en el PVC `data-pvc`.
+# Si el Pod muere, K8s lo reinicia.
+# =====================================================================
+ 
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: predictor
+  namespace: practica
+  labels:
+    app: predictor
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate          # evita 2 predictores compitiendo por el mismo group.id
+  selector:
+    matchLabels:
+      app: predictor
+  template:
+    metadata:
+      labels:
+        app: predictor
+    spec:
+      initContainers:
+        - name: wait-spark
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z spark-master 7077; do echo "wait spark..."; sleep 3; done
+        - name: wait-kafka
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z kafka 9092; do echo "wait kafka..."; sleep 3; done
+        - name: wait-cassandra
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z cassandra 9042; do echo "wait cassandra..."; sleep 3; done
+      containers:
+        - name: predictor
+          image: europe-west1-docker.pkg.dev/gen-lang-client-0108958266/practica-creativa/spark:4.1.1
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: app-config
+          command:
+            - /opt/spark/bin/spark-submit
+          args:
+            - --master
+            - spark://spark-master:7077
+            - --class
+            - es.upm.dit.ging.predictor.MakePrediction
+            - --executor-memory
+            - 2G
+            - --driver-memory
+            - 1G
+            - --packages
+            - org.apache.iceberg:iceberg-spark-runtime-4.0_2.13:1.10.1,org.apache.hadoop:hadoop-aws:3.4.1,org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.1,org.apache.kafka:kafka-clients:3.7.0
+            - --conf
+            - spark.hadoop.fs.s3a.endpoint=http://minio:9000
+            - --conf
+            - spark.hadoop.fs.s3a.endpoint.region=us-east-1
+            - --conf
+            - spark.hadoop.fs.s3a.access.key=admin
+            - --conf
+            - spark.hadoop.fs.s3a.secret.key=password123
+            - --conf
+            - spark.hadoop.fs.s3a.path.style.access=true
+            - --conf
+            - spark.hadoop.fs.s3a.connection.ssl.enabled=false
+            - --conf
+            - spark.hadoop.fs.s3a.aws.credentials.provider=org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+            - /opt/data/flight_prediction-assembly-0.2.jar
+          resources:
+            requests:
+              memory: 1Gi
+              cpu: 250m
+            limits:
+              memory: 2Gi
+              cpu: 1500m
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-pvc

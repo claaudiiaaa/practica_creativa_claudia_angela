@@ -1,0 +1,27 @@
+# =====================================================================
+#   kind-config.yaml — Configuración del cluster kind
+# =====================================================================
+#
+# Sólo necesario si NO usas Docker Desktop con Kubernetes habilitado.
+# Crea el cluster con:
+#   kind create cluster --config kind-config.yaml --name practica
+# =====================================================================
+ 
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: practica
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # Web Flask (NodePort 30500 → host:30500)
+      - containerPort: 30500
+        hostPort: 30500
+        protocol: TCP
+      # Consola web de MinIO
+      - containerPort: 30901
+        hostPort: 30901
+        protocol: TCP
+      # Spark master web UI
+      - containerPort: 30808
+        hostPort: 30808
+        protocol: TCP

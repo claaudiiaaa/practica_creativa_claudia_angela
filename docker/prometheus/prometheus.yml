@@ -1,0 +1,37 @@
+# =====================================================================
+#   prometheus.yml — Configuración del scraping de métricas
+# =====================================================================
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # --- Prometheus a sí mismo ---
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # --- MinIO: métricas nativas ---
+  - job_name: "minio"
+    metrics_path: /minio/v2/metrics/cluster
+    static_configs:
+      - targets: ["minio:9000"]
+
+  # --- Kafka exporter ---
+  - job_name: "kafka"
+    static_configs:
+      - targets: ["kafka-exporter:9308"]
+
+  # --- Cassandra exporter ---
+  - job_name: "cassandra"
+    static_configs:
+      - targets: ["cassandra-exporter:8080"]
+
+
+  # --- Spark Workers (sink prometheus en :8081) ---
+  - job_name: "spark-workers"
+    metrics_path: /metrics/prometheus
+    static_configs:
+      - targets:
+          - "spark-worker-1:8081"
+          - "spark-worker-2:8081"

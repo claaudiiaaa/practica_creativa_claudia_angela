@@ -1,0 +1,129 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Servicios scrapeados (UP)",
+      "gridPos": { "h": 4, "w": 24, "x": 0, "y": 0 },
+      "targets": [{
+        "expr": "up",
+        "refId": "A",
+        "legendFormat": "{{job}} ({{instance}})"
+      }],
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          },
+          "unit": "none",
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN" }, "1": { "text": "UP" } } }
+          ]
+        }
+      },
+      "options": { "graphMode": "none", "colorMode": "background", "textMode": "value_and_name", "justifyMode": "auto" }
+    },
+
+    {
+      "type": "timeseries",
+      "title": "Kafka — Mensajes producidos/s por topic",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [{
+        "expr": "sum by (topic) (rate(kafka_topic_partition_current_offset[1m]))",
+        "refId": "A",
+        "legendFormat": "{{topic}}"
+      }],
+      "fieldConfig": { "defaults": { "unit": "msg/s" } }
+    },
+    {
+      "type": "timeseries",
+      "title": "Kafka — Consumer lag por consumer group",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [{
+        "expr": "sum by (consumergroup, topic) (kafka_consumergroup_lag)",
+        "refId": "A",
+        "legendFormat": "{{consumergroup}} / {{topic}}"
+      }],
+      "fieldConfig": { "defaults": { "unit": "messages" } }
+    },
+
+    {
+      "type": "timeseries",
+      "title": "MinIO — Operaciones S3 por API",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "targets": [{
+        "expr": "sum by (api) (rate(minio_s3_requests_total[1m]))",
+        "refId": "A",
+        "legendFormat": "{{api}}"
+      }],
+      "fieldConfig": { "defaults": { "unit": "reqps" } }
+    },
+    {
+      "type": "timeseries",
+      "title": "MinIO — Tráfico (RX/TX)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        { "expr": "rate(minio_s3_traffic_received_bytes[1m])", "refId": "A", "legendFormat": "rx" },
+        { "expr": "rate(minio_s3_traffic_sent_bytes[1m])",     "refId": "B", "legendFormat": "tx" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "Bps" } }
+    },
+
+    {
+      "type": "timeseries",
+      "title": "Cassandra — Latencia p99 (Read/Write) en µs",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "targets": [
+        { "expr": "cassandra_clientrequest_latency{quantile=\"0.99\",operation=\"Read\"}",  "refId": "A", "legendFormat": "read p99" },
+        { "expr": "cassandra_clientrequest_latency{quantile=\"0.99\",operation=\"Write\"}", "refId": "B", "legendFormat": "write p99" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "µs" } }
+    },
+    {
+      "type": "timeseries",
+      "title": "Cassandra — Ratio lecturas/escrituras",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "targets": [
+        { "expr": "rate(cassandra_clientrequest_latency_total{operation=\"Read\"}[1m])",  "refId": "A", "legendFormat": "reads/s" },
+        { "expr": "rate(cassandra_clientrequest_latency_total{operation=\"Write\"}[1m])", "refId": "B", "legendFormat": "writes/s" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ops" } }
+    },
+
+    {
+      "type": "stat",
+      "title": "Spark — Workers activos / Apps en cluster",
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 28 },
+      "targets": [
+        { "expr": "metrics_master_aliveWorkers_Number", "refId": "A", "legendFormat": "alive workers" },
+        { "expr": "metrics_master_apps_Number",         "refId": "B", "legendFormat": "running apps" },
+        { "expr": "metrics_master_waitingApps_Number",  "refId": "C", "legendFormat": "waiting apps" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "none", "color": { "mode": "palette-classic" } } },
+      "options": { "graphMode": "area", "colorMode": "value", "textMode": "value_and_name" }
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["practica-big-data"],
+  "templating": { "list": [] },
+  "time": { "from": "now-15m", "to": "now" },
+  "timepicker": {},
+  "timezone": "",
+  "title": "Practica Big Data — Vision General",
+  "uid": "practica-overview",
+  "version": 2,
+  "weekStart": ""
+}

@@ -1,0 +1,144 @@
+# =====================================================================
+#   k8s/04-spark.yaml — Spark 4.1.1 master + worker
+# =====================================================================
+#
+# Modo standalone (no K8s-native). Reusa la imagen practica_creativa-spark:4.1.1
+# que tiene numpy + pandas instalados. El JAR del predictor y los scripts
+# Python viven en el PVC `data-pvc` montado en /opt/data.
+# =====================================================================
+ 
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-master
+  namespace: practica
+  labels:
+    app: spark-master
+spec:
+  selector:
+    app: spark-master
+  ports:
+    - name: rpc
+      port: 7077
+      targetPort: 7077
+    - name: webui
+      port: 8080
+      targetPort: 8080
+ 
+---
+# NodePort para acceder a la UI del master desde el host
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-master-ui
+  namespace: practica
+  labels:
+    app: spark-master
+spec:
+  type: LoadBalancer
+  selector:
+    app: spark-master
+  ports:
+    - name: webui
+      port: 8080
+      targetPort: 8080 
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-master
+  namespace: practica
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-master
+  template:
+    metadata:
+      labels:
+        app: spark-master
+    spec:
+      containers:
+        - name: spark-master
+          image: europe-west1-docker.pkg.dev/gen-lang-client-0108958266/practica-creativa/spark:4.1.1
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "-c"]
+          args:
+            - |
+              export SPARK_MASTER_HOST=$(hostname -i)
+              export SPARK_NO_DAEMONIZE=true
+              /opt/spark/sbin/start-master.sh
+          env:
+            - name: SPARK_NO_DAEMONIZE
+              value: "true"
+          ports:
+            - containerPort: 7077
+              name: rpc
+            - containerPort: 8080
+              name: webui
+          resources:
+            requests:
+              memory: 512Mi
+              cpu: 200m
+            limits:
+              memory: 1Gi
+              cpu: 1000m
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-pvc
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-worker
+  namespace: practica
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-worker
+  template:
+    metadata:
+      labels:
+        app: spark-worker
+    spec:
+      initContainers:
+        - name: wait-for-master
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z spark-master 7077; do echo "wait master..."; sleep 2; done
+      containers:
+        - name: spark-worker
+          image: europe-west1-docker.pkg.dev/gen-lang-client-0108958266/practica-creativa/spark:4.1.1
+          imagePullPolicy: IfNotPresent
+          command: ["/opt/spark/sbin/start-worker.sh", "spark://spark-master:7077"]
+          env:
+            - name: SPARK_NO_DAEMONIZE
+              value: "true"
+            - name: SPARK_WORKER_MEMORY
+              value: "4G"
+            - name: SPARK_WORKER_CORES
+              value: "2"
+          resources:
+            requests:
+              memory: 4Gi
+              cpu: 500m
+              ephemeral-storage: 4Gi
+            limits:
+              memory: 5Gi
+              cpu: 2000m
+              ephemeral-storage: 4Gi
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-pvc

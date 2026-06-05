@@ -1,0 +1,93 @@
+# =====================================================================
+#   k8s/01-cassandra.yaml — Cassandra 5.0 con persistencia
+# =====================================================================
+#
+# StatefulSet de 1 réplica + Service headless para DNS estable.
+# El nombre del Pod será cassandra-0, accesible internamente como
+# "cassandra" desde otros Pods del namespace.
+# =====================================================================
+ 
+apiVersion: v1
+kind: Service
+metadata:
+  name: cassandra
+  namespace: practica
+  labels:
+    app: cassandra
+spec:
+  clusterIP: None      # headless: no proxy, DNS round-robin
+  selector:
+    app: cassandra
+  ports:
+    - name: cql
+      port: 9042
+      targetPort: 9042
+ 
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cassandra
+  namespace: practica
+spec:
+  serviceName: cassandra
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cassandra
+  template:
+    metadata:
+      labels:
+        app: cassandra
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: cassandra
+          image: cassandra:5.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9042
+              name: cql
+          env:
+            - name: CASSANDRA_CLUSTER_NAME
+              value: flights-cluster
+            - name: CASSANDRA_DC
+              value: datacenter1
+            - name: CASSANDRA_ENDPOINT_SNITCH
+              value: GossipingPropertyFileSnitch
+            - name: HEAP_NEWSIZE
+              value: 128M
+            - name: MAX_HEAP_SIZE
+              value: 512M
+          resources:
+            requests:
+              memory: 768Mi
+              cpu: 250m
+            limits:
+              memory: 1Gi
+              cpu: 1000m
+          readinessProbe:
+            exec:
+              command: ["cqlsh", "-e", "describe cluster"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 8
+          livenessProbe:
+            exec:
+              command: ["cqlsh", "-e", "describe cluster"]
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/cassandra
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 5Gi
